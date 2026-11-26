@@ -24,10 +24,26 @@ type LibraryAsset = {
   label: string;
   colors: [string, string, string];
   imageUrl?: string;
+  /** Backup images tried in order when imageUrl fails to load. */
+  fallbackUrls?: string[];
   weaponId?: string;
   levelIds?: string[];
   isEffect?: boolean;
 };
+
+/** Delay before each load attempt of one URL; a failed URL is retried until this list runs out. */
+const IMAGE_RETRY_DELAYS = [0, 1500, 4000];
+const MAX_IMAGE_CANDIDATES = 4;
+
+function imageCandidates(item: Pick<LibraryAsset, "imageUrl" | "fallbackUrls">) {
+  const urls = [item.imageUrl, ...(item.fallbackUrls || [])].filter((url): url is string => Boolean(url));
+  return [...new Set(urls)].slice(0, MAX_IMAGE_CANDIDATES);
+}
+
+function withRetryParam(url: string, attempt: number) {
+  if (attempt === 0 || !/^https?:/i.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
+}
 
 type SceneItem = LibraryAsset & {
   uid: string;
@@ -217,7 +233,7 @@ function drawCoverImage(ctx: CanvasRenderingContext2D, image: HTMLImageElement, 
   ctx.drawImage(image, sourceX, sourceY, sourceW, sourceH, 0, 0, w, h);
 }
 
-function drawItem(ctx: CanvasRenderingContext2D, item: SceneItem, selected: boolean, image?: HTMLImageElement) {
+function drawItem(ctx: CanvasRenderingContext2D, item: SceneItem, selected: boolean, image?: HTMLImageElement, failed = false) {
   ctx.save();
   ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
   ctx.rotate((item.rotation * Math.PI) / 180);
@@ -240,7 +256,7 @@ function drawItem(ctx: CanvasRenderingContext2D, item: SceneItem, selected: bool
   } else {
     ctx.fillStyle = "#8f9aaa";
     ctx.font = '14px Arial, "Noto Sans TC", sans-serif';
-    ctx.fillText("圖片載入中", 0, item.h / 2);
+    ctx.fillText(failed ? "圖片載入失敗" : "圖片載入中", 0, item.h / 2);
   }
 
   if (selected) {
@@ -271,6 +287,7 @@ function drawScene(
   brandSettings?: BrandSettings,
   transparentBackground = false,
   framedBackground = false,
+  failedImageIds?: Set<string>,
 ) {
   ctx.clearRect(0, 0, W, height);
   ctx.imageSmoothingEnabled = true;
@@ -320,7 +337,7 @@ function drawScene(
   }
 
   const selectedSet = new Set(selectedIds);
-  items.forEach((item) => drawItem(ctx, item, selectedSet.has(item.uid), images?.get(item.uid)));
+  items.forEach((item) => drawItem(ctx, item, selectedSet.has(item.uid), images?.get(item.uid), failedImageIds?.has(item.uid)));
   if (selectionRect) {
     ctx.save();
     ctx.fillStyle = "rgba(57,133,239,.12)";
@@ -440,7 +457,10 @@ export default function Home() {
   const [brandError, setBrandError] = useState("");
   const [libraryTab, setLibraryTab] = useState<"assets" | "background">("assets");
   const imageRefs = useRef(new Map<string, HTMLImageElement>());
-  const loadingImages = useRef(new Set<string>());
+  // Each map is keyed by item uid; the value is the candidate key (all candidate URLs joined) it applies to.
+  const imageSources = useRef(new Map<string, string>());
+  const loadingImages = useRef(new Map<string, string>());
+  const failedImages = useRef(new Map<string, string>());
   const catalogRef = useRef<LibraryAsset[]>([]);
   const uidSequence = useRef(0);
   const dragRef = useRef<{
@@ -544,6 +564,11 @@ export default function Home() {
             weaponId: weapon.uuid,
             colors: colorsFromId(skin.uuid),
             imageUrl: skin.chromas?.find((chroma) => chroma.fullRender)?.fullRender || skin.levels?.find((level) => level.displayIcon)?.displayIcon || skin.displayIcon || undefined,
+            fallbackUrls: [
+              skin.levels?.find((level) => level.displayIcon)?.displayIcon,
+              skin.displayIcon,
+              skin.chromas?.find((chroma) => chroma.displayIcon)?.displayIcon,
+            ].filter((url): url is string => Boolean(url)),
             levelIds: skin.levels?.map((level) => level.uuid.toLowerCase()) || [],
             isEffect: (skin.levels?.length || 0) > 1,
           })),
@@ -553,6 +578,7 @@ export default function Home() {
       }));
       const cardAssets: LibraryAsset[] = (cardsJson.data || []).map((card: { uuid: string; displayName: string; largeArt?: string; displayIcon?: string }) => ({
         id: card.uuid, name: card.displayName, type: "card", label: "玩家卡面", colors: colorsFromId(card.uuid), imageUrl: card.largeArt || card.displayIcon,
+        fallbackUrls: card.displayIcon ? [card.displayIcon] : undefined,
       }));
       const buddyAssets: LibraryAsset[] = (buddiesJson.data || []).map((buddy: { uuid: string; displayName: string; displayIcon?: string; levels?: { displayIcon?: string }[] }) => ({
         id: buddy.uuid, name: buddy.displayName, type: "charm", label: "武器吊飾", colors: colorsFromId(buddy.uuid), imageUrl: buddy.displayIcon || buddy.levels?.[0]?.displayIcon,
@@ -560,10 +586,12 @@ export default function Home() {
       const all = [...weaponAssets, ...bundleAssets, ...cardAssets, ...buddyAssets].filter((asset) => asset.imageUrl);
       catalogRef.current = all;
       setCatalog(all);
-      const currentImages = new Map(all.map((asset) => [asset.id, asset.imageUrl]));
+      const currentAssets = new Map(all.map((asset) => [asset.id, asset]));
       setItems((previous) => previous.map((item) => {
-        const currentImage = currentImages.get(item.id);
-        return currentImage && currentImage !== item.imageUrl ? { ...item, imageUrl: currentImage } : item;
+        const asset = currentAssets.get(item.id);
+        if (!asset?.imageUrl) return item;
+        const sameFallbacks = (item.fallbackUrls || []).join("|") === (asset.fallbackUrls || []).join("|");
+        return asset.imageUrl !== item.imageUrl || !sameFallbacks ? { ...item, imageUrl: asset.imageUrl, fallbackUrls: asset.fallbackUrls } : item;
       }));
       return all;
     } catch (error) {
@@ -665,21 +693,46 @@ export default function Home() {
 
   useEffect(() => {
     const liveIds = new Set(items.map((item) => item.uid));
-    for (const id of imageRefs.current.keys()) if (!liveIds.has(id)) imageRefs.current.delete(id);
+    for (const map of [imageRefs.current, imageSources.current, loadingImages.current, failedImages.current]) {
+      for (const id of map.keys()) if (!liveIds.has(id)) map.delete(id);
+    }
     items.forEach((item) => {
-      const cachedImage = imageRefs.current.get(item.uid);
-      if (!item.imageUrl || cachedImage?.src === item.imageUrl || loadingImages.current.has(item.uid)) return;
-      if (cachedImage) imageRefs.current.delete(item.uid);
-      loadingImages.current.add(item.uid);
-      const image = new Image();
-      if (/^https?:/i.test(item.imageUrl)) image.crossOrigin = "anonymous";
-      image.onload = () => {
-        imageRefs.current.set(item.uid, image);
-        loadingImages.current.delete(item.uid);
-        setImageRevision((value) => value + 1);
+      const candidates = imageCandidates(item);
+      if (!candidates.length) return;
+      const key = candidates.join("|");
+      const { uid } = item;
+      if (imageSources.current.get(uid) === key || loadingImages.current.get(uid) === key || failedImages.current.get(uid) === key) return;
+      failedImages.current.delete(uid);
+      loadingImages.current.set(uid, key);
+      // A newer request for this uid (changed URL, or item removed) makes older attempts stop quietly.
+      const isCurrent = () => loadingImages.current.get(uid) === key;
+      const tryLoad = (candidateIndex: number, attempt: number) => {
+        if (!isCurrent()) return;
+        const url = candidates[candidateIndex];
+        const image = new Image();
+        if (/^https?:/i.test(url)) image.crossOrigin = "anonymous";
+        image.onload = () => {
+          if (!isCurrent()) return;
+          imageRefs.current.set(uid, image);
+          imageSources.current.set(uid, key);
+          loadingImages.current.delete(uid);
+          setImageRevision((value) => value + 1);
+        };
+        image.onerror = () => {
+          if (!isCurrent()) return;
+          if (attempt + 1 < IMAGE_RETRY_DELAYS.length) {
+            window.setTimeout(() => tryLoad(candidateIndex, attempt + 1), IMAGE_RETRY_DELAYS[attempt + 1]);
+          } else if (candidateIndex + 1 < candidates.length) {
+            tryLoad(candidateIndex + 1, 0);
+          } else {
+            loadingImages.current.delete(uid);
+            failedImages.current.set(uid, key);
+            setImageRevision((value) => value + 1);
+          }
+        };
+        image.src = withRetryParam(url, attempt);
       };
-      image.onerror = () => loadingImages.current.delete(item.uid);
-      image.src = item.imageUrl;
+      tryLoad(0, 0);
     });
   }, [items]);
 
@@ -730,7 +783,7 @@ export default function Home() {
     const ctx = canvasRef.current?.getContext("2d");
     if (ctx) {
       ctx.setTransform(PREVIEW_SCALE, 0, 0, PREVIEW_SCALE, 0, 0);
-      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
+      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL, new Set(failedImages.current.keys()));
     }
   }, [visibleItems, selectedIds, vp, rp, kc, bgUrl, imageRevision, canvasHeight, selectionRect, brandSettings, activePage]);
 
@@ -949,6 +1002,7 @@ export default function Home() {
       const w = Math.min(320, image.naturalWidth);
       const h = Math.min(250, w * image.naturalHeight / image.naturalWidth);
       imageRefs.current.set(uid, image);
+      imageSources.current.set(uid, url);
       const item: SceneItem = {
         id: uid, uid, name: file.name, type: "image", label: "自訂圖片", colors: ["#fff", "#fff", "#fff"],
         x: 450, y: 220, w, h, rotation: 0, imageUrl: url, layoutPage: currentPage,
@@ -971,6 +1025,7 @@ export default function Home() {
     if (!ctx) throw new Error("無法建立匯出畫布");
     ctx.scale(brandSettings.exportScale, brandSettings.exportScale);
     const exportItems = layoutMode === "pages" ? items.filter((item) => (item.layoutPage || 0) === page) : items;
+    if (exportItems.some((item) => item.imageUrl && failedImages.current.has(item.uid))) throw new Error("有素材圖片載入失敗，請刪除顯示「圖片載入失敗」的項目後重新加入");
     if (exportItems.some((item) => item.imageUrl && !imageRefs.current.has(item.uid))) throw new Error("素材圖片尚未載入完成");
     drawScene(ctx, exportItems, [], vp, rp, kc, logicalHeight, bgImageRef.current, imageRefs.current, null, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
     return canvas;
