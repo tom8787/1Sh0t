@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { AlignCenterHorizontal, ArrowDown, ArrowUp, ArrowsClockwise, ArrowsOutSimple, Check, Copy, DownloadSimple, FolderSimple, Image as ImageIcon, MagnifyingGlass, Minus, Plus, SlidersHorizontal, TextT, Trash, UploadSimple, Wrench, X } from "@phosphor-icons/react";
-import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, drawPageTitle, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, type BrandSettings } from "./brand-canvas";
+import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, drawPageTitle, exclusiveRelease, hasExclusiveHeader, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, type BrandSettings } from "./brand-canvas";
 
 type AssetType = "rifle" | "sniper" | "sidearm" | "melee" | "bundle" | "card" | "charm" | "image" | "text";
 type CatalogCategory = "all" | "weapons" | "bundle" | "card" | "charm";
@@ -307,19 +307,20 @@ function drawScene(
     // A missing/transparent background must remain transparent in the exported PNG.
   }
   if (framedBackground && brandSettings) drawCollectionFrame(ctx, W, height, H, brandSettings);
-  if (brandSettings) drawPageTitle(ctx, W, height, brandSettings);
+  if (brandSettings) drawPageTitle(ctx, W, height, brandSettings, items);
   if (brandSettings?.showMetadata) {
     ctx.shadowColor = "rgba(0,0,0,.82)";
     ctx.shadowBlur = 10;
-    ctx.textAlign = "right";
+    const metadataLeft = hasExclusiveHeader(items, 0);
+    ctx.textAlign = metadataLeft ? "left" : "right";
     ctx.fillStyle = transparentBackground ? "#53647a" : "#d7e8ef";
     ctx.font = "700 18px Arial, sans-serif";
-    ctx.fillText(`VP  ${vp || "0"}     RP  ${rp || "0"}     KC  ${kc || "0"}`, W - 40, TITLE_HEIGHT - 16);
+    ctx.fillText(`VP  ${vp || "0"}     RP  ${rp || "0"}     KC  ${kc || "0"}`, metadataLeft ? 40 : W - 40, TITLE_HEIGHT - 8);
     ctx.textAlign = "left";
     ctx.shadowBlur = 0;
 
     const weaponGroups = new Map<string, { y: number; count: number; minHeight: number }>();
-    items.filter(isWeaponItem).forEach((item) => {
+    items.filter((item) => isWeaponItem(item) && !exclusiveRelease(item)).forEach((item) => {
       const current = weaponGroups.get(item.label);
       weaponGroups.set(item.label, {
         y: Math.min(current?.y ?? item.y, item.y),
@@ -809,7 +810,7 @@ export default function Home() {
       setCurrentPage(arranged.items.find((entry) => entry.uid === item.uid)?.layoutPage || 0);
     } else setItems((previous) => [...previous, item]);
     setSelected(item.uid);
-    flash(`${asset.name} ${isWeaponItem(item) ? "已加入對應框格" : "已加入畫布"}`);
+    flash(`${asset.name} ${exclusiveRelease(item) ? "已加入上方絕版區" : isWeaponItem(item) ? "已加入對應框格" : "已加入畫布"}`);
   };
 
   const addText = (preset?: string) => {

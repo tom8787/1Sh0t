@@ -51,7 +51,80 @@ export const COLLECTION_SLOTS = COLLECTION_SECTIONS.flatMap((section) => {
   return section.weapons.map(([weaponId, label], index) => ({ weaponId, label, x: section.x, y: TITLE_HEIGHT + section.top + index * (h + 12), w: 256, h }));
 });
 
-type CollectionItem = { uid: string; type: string; label: string; weaponId?: string; name: string; x: number; y: number; w: number; h: number; rotation: number; layoutPage?: number };
+type CollectionItem = { uid: string; type: string; label: string; weaponId?: string; name: string; x: number; y: number; w: number; h: number; rotation: number; layoutPage?: number; outlineEnabled?: boolean; outlineColor?: string; outlineWidth?: number };
+
+const WEAPON_TYPES = ["rifle", "sniper", "sidearm", "melee"];
+/** Sidearms stay in their own slot: the VCT ones are team capsules, not showcase skins. */
+const EXCLUSIVE_TYPES = ["rifle", "sniper", "melee"];
+
+/** Retired event skins get one outline colour per release, so a gun and its matching knife share it. */
+const EXCLUSIVE_COLORS: Record<string, string> = {
+  "champions-2021": "#f4d35e",
+  "champions-2022": "#58e5d5",
+  "champions-2023": "#ff4655",
+  "champions-2024": "#f3a3b4",
+  "champions-2025": "#6f8cff",
+  "champions-2026": "#ff9f43",
+  "vct-2025": "#b07cff",
+  "vct-2026": "#7ddc6a",
+};
+/** Area right of the title and above the weapon grid. */
+const EXCLUSIVE_AREA = { x: 592, y: 6, w: 592, h: 128 };
+const EXCLUSIVES_PER_SHEET = 12;
+const EXCLUSIVE_OUTLINE = 6;
+
+/** Matches "Champions 2021 暴徒" and "2026 VCT 符印刃". */
+export function exclusiveRelease(item: { type: string; name: string }) {
+  if (!EXCLUSIVE_TYPES.includes(item.type)) return undefined;
+  const champions = item.name.match(/champions\s*(20\d{2})/i);
+  const vct = item.name.match(/vct\s*(?:20)?(2[56])(?!\d)/i) || item.name.match(/20(2[56])\s*vct/i);
+  const key = champions ? `champions-${champions[1]}` : vct ? `vct-20${vct[1]}` : "";
+  const color = EXCLUSIVE_COLORS[key];
+  return color ? { key, year: Number(key.slice(-4)), color } : undefined;
+}
+
+/** True when the sheet starting at `top` has retired skins in its header, so the title must make room. */
+export function hasExclusiveHeader(items: CollectionItem[], top: number) {
+  return items.some((item) => item.y >= top && item.y < top + TITLE_HEIGHT && item.x + item.w > EXCLUSIVE_AREA.x && Boolean(exclusiveRelease(item)));
+}
+
+/** Guns first, then knives, each by year; the grid shape is the one that draws them largest. */
+function arrangeExclusives<T extends CollectionItem>(items: T[], mode: "single" | "long" | "pages") {
+  const ordered = items
+    .map((item) => ({ item, release: exclusiveRelease(item)! }))
+    .sort((a, b) => Number(a.item.type === "melee") - Number(b.item.type === "melee")
+      || a.release.key.localeCompare(b.release.key)
+      || a.item.name.localeCompare(b.item.name, "zh-TW"));
+  const capacity = mode === "single" ? Math.max(1, ordered.length) : EXCLUSIVES_PER_SHEET;
+  const arranged: T[] = [];
+  for (let start = 0; start < ordered.length; start += capacity) {
+    const sheet = start / capacity;
+    const chunk = ordered.slice(start, start + capacity);
+    let columns = 1;
+    let best = 0;
+    for (let candidate = 1; candidate <= chunk.length; candidate += 1) {
+      const size = Math.min(EXCLUSIVE_AREA.w / candidate, EXCLUSIVE_AREA.h / Math.ceil(chunk.length / candidate) * 3.5);
+      if (size > best) { best = size; columns = candidate; }
+    }
+    const w = EXCLUSIVE_AREA.w / columns;
+    const h = EXCLUSIVE_AREA.h / Math.ceil(chunk.length / columns);
+    chunk.forEach(({ item, release }, index) => {
+      const outlineWidth = Math.min(item.outlineWidth ?? EXCLUSIVE_OUTLINE, Math.max(1, Math.min(w, h) * 0.1));
+      const pad = outlineWidth + 1;
+      arranged.push({
+        ...item,
+        x: EXCLUSIVE_AREA.x + index % columns * w + pad,
+        y: EXCLUSIVE_AREA.y + Math.floor(index / columns) * h + pad + (mode === "long" ? sheet * PAGE_HEIGHT : 0),
+        w: w - pad * 2, h: h - pad * 2, rotation: 0, layoutPage: mode === "pages" ? sheet : 0,
+        // An outline the user switched off or recoloured by hand is kept.
+        outlineEnabled: item.outlineEnabled ?? true,
+        outlineColor: item.outlineColor ?? release.color,
+        outlineWidth,
+      });
+    });
+  }
+  return { arranged, sheets: Math.ceil(ordered.length / capacity) };
+}
 
 /** Preserve manual placements while adding title space to existing 760px sheets. */
 export function migrateTitleSpace<T extends CollectionItem>(items: T[], mode: "single" | "long" | "pages"): T[] {
@@ -61,12 +134,15 @@ export function migrateTitleSpace<T extends CollectionItem>(items: T[], mode: "s
 /** Import, manual additions and auto-arrange use the exact same rectangles as rendering. */
 export function arrangeCollectionItems<T extends CollectionItem>(items: T[], mode: "single" | "long" | "pages") {
   const groups = new Map<(typeof COLLECTION_SLOTS)[number], T[]>();
+  const exclusives = items.filter((item) => exclusiveRelease(item));
   items.forEach((item) => {
+    if (exclusiveRelease(item)) return;
     const slot = COLLECTION_SLOTS.find((entry) => item.weaponId ? entry.weaponId === item.weaponId : entry.label === item.label);
-    if (slot && ["rifle", "sniper", "sidearm", "melee"].includes(item.type)) groups.set(slot, [...(groups.get(slot) || []), item]);
+    if (slot && WEAPON_TYPES.includes(item.type)) groups.set(slot, [...(groups.get(slot) || []), item]);
   });
-  const arranged = new Map<string, T>();
-  let pages = 1;
+  const header = arrangeExclusives(exclusives, mode);
+  const arranged = new Map<string, T>(header.arranged.map((item) => [item.uid, item]));
+  let pages = Math.max(1, header.sheets);
   groups.forEach((group, slot) => {
     const ordered = [...group].sort((a, b) => a.name.localeCompare(b.name, "zh-TW"));
     const capacity = mode === "single" ? ordered.length : 6;
@@ -156,8 +232,14 @@ export function readBrandSettings(): BrandSettings {
   }
 }
 
-export function drawPageTitle(ctx: CanvasRenderingContext2D, width: number, height: number, settings: BrandSettings) {
+export function drawPageTitle(ctx: CanvasRenderingContext2D, width: number, height: number, settings: BrandSettings, items: CollectionItem[] = []) {
   if (!settings.title.trim()) return;
+  for (let top = 0; top < height; top += PAGE_HEIGHT) {
+    drawTitleLines(ctx, top, hasExclusiveHeader(items, top) ? EXCLUSIVE_AREA.x : width, settings);
+  }
+}
+
+function drawTitleLines(ctx: CanvasRenderingContext2D, top: number, width: number, settings: BrandSettings) {
   ctx.save();
   ctx.fillStyle = settings.titleColor;
   ctx.font = '700 32px Arial, "Microsoft JhengHei", sans-serif';
@@ -174,9 +256,7 @@ export function drawPageTitle(ctx: CanvasRenderingContext2D, width: number, heig
   if (line || !lines.length) lines.push(line);
   const visible = lines.slice(0, 2);
   if (lines.length > 2) visible[1] = visible[1].slice(0, -1) + "…";
-  for (let top = 0; top < height; top += PAGE_HEIGHT) {
-    visible.forEach((text, index) => ctx.fillText(text, width / 2, top + TITLE_HEIGHT / 2 + (index - (visible.length - 1) / 2) * 42, width - 80));
-  }
+  visible.forEach((text, index) => ctx.fillText(text, width / 2, top + TITLE_HEIGHT / 2 + (index - (visible.length - 1) / 2) * 42, width - 80));
   ctx.restore();
 }
 
