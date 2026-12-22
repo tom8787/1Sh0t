@@ -4,7 +4,6 @@
 
 import {
   ChangeEvent,
-  MouseEvent,
   PointerEvent,
   useCallback,
   useEffect,
@@ -13,7 +12,7 @@ import {
   useState,
 } from "react";
 import { AlignCenterHorizontal, ArrowDown, ArrowUp, ArrowsClockwise, ArrowsOutSimple, Check, Copy, DownloadSimple, FolderSimple, Image as ImageIcon, MagnifyingGlass, Minus, Plus, SlidersHorizontal, TextT, Trash, UploadSimple, Wrench, X } from "@phosphor-icons/react";
-import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, drawPageTitle, exclusiveRelease, hasExclusiveHeader, buildAutoTitle, COUNTRIES, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, type BrandSettings } from "./brand-canvas";
+import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, exclusiveRelease, hasExclusiveHeader, buildAutoTitle, COUNTRIES, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, legacyManualTitle, TITLE_OBJECT_KEY, type BrandSettings } from "./brand-canvas";
 
 type AssetType = "rifle" | "sniper" | "sidearm" | "melee" | "bundle" | "card" | "charm" | "image" | "text";
 type CatalogCategory = "all" | "weapons" | "bundle" | "card" | "charm";
@@ -60,6 +59,9 @@ type SceneItem = LibraryAsset & {
   outlineColor?: string;
   outlineWidth?: number;
   layoutPage?: number;
+  /** The one text object that carries the account summary; its text follows the collection until edited. */
+  isTitle?: boolean;
+  autoText?: boolean;
 };
 
 type LayoutMode = "single" | "long" | "pages";
@@ -136,8 +138,6 @@ const CURRENCY_IDS = {
   rp: "e59aa87c-4cbf-517a-5983-6e81511be9b7",
   kc: "85ca954a-41f2-ce94-9b45-8ca3dd39a00d",
 };
-
-const TITLE_COLORS = ["#243044", "#0047c2", "#ff4655", "#ff9f43", "#2f9e44", "#8b5cf6", "#ffffff"];
 
 const categoryTabs: { key: CatalogCategory; label: string }[] = [
   { key: "all", label: "全部" },
@@ -246,6 +246,11 @@ function drawItem(ctx: CanvasRenderingContext2D, item: SceneItem, selected: bool
     ctx.fillStyle = item.textColor || "#ffffff";
     ctx.font = `800 ${item.fontSize || 42}px Arial, \"Noto Sans TC\", sans-serif`;
     ctx.textBaseline = "middle";
+    if (item.isTitle) {
+      // A long summary gets a smaller font instead of being squeezed sideways.
+      const fit = item.w / ctx.measureText(item.text || "").width;
+      if (fit < 1) ctx.font = `800 ${(item.fontSize || 42) * fit}px Arial, "Noto Sans TC", sans-serif`;
+    }
     ctx.shadowColor = "rgba(0,0,0,.65)";
     ctx.shadowBlur = 8;
     ctx.fillText(item.text || "自訂文字", 0, item.h / 2, item.w);
@@ -310,7 +315,6 @@ function drawScene(
     // A missing/transparent background must remain transparent in the exported PNG.
   }
   if (framedBackground && brandSettings) drawCollectionFrame(ctx, W, height, H, brandSettings);
-  if (brandSettings) drawPageTitle(ctx, W, height, brandSettings, items);
   if (brandSettings?.showMetadata) {
     ctx.shadowColor = "rgba(0,0,0,.82)";
     ctx.shadowBlur = 10;
@@ -452,6 +456,23 @@ function savedWallet() {
   }
 }
 
+/** Adds the title text object once there is a collection to describe; an existing one keeps its place and style. */
+function withTitleObject(items: SceneItem[], color: string, manualText = ""): SceneItem[] {
+  if (items.some((item) => item.isTitle) || (!manualText && !items.some(isWeaponItem))) return items;
+  return [...items, {
+    id: "page-title", uid: "page-title", name: manualText || "自動標題", text: manualText, type: "text", label: "標題文字",
+    colors: ["#ffffff", "#ffffff", "#ffffff"], textColor: color, fontSize: 40, isTitle: true, autoText: !manualText,
+    x: 34, y: 28, w: 540, h: 64, rotation: 0, layoutPage: 0,
+  }];
+}
+
+function initialItems(): SceneItem[] {
+  const items = initialLayout().items;
+  if (typeof window === "undefined" || localStorage.getItem(TITLE_OBJECT_KEY)) return items;
+  const settings = readBrandSettings();
+  return settings.autoTitle ? withTitleObject(items, settings.titleColor, legacyManualTitle()) : items;
+}
+
 function initialLayout(): LayoutResult {
   const saved = savedScene();
   const mode = savedLayoutMode();
@@ -465,7 +486,6 @@ function initialLayout(): LayoutResult {
 
 export default function Home() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
   const bgImageRef = useRef<HTMLImageElement | undefined>(undefined);
   const brandLogoRef = useRef<HTMLImageElement | undefined>(undefined);
@@ -490,7 +510,7 @@ export default function Home() {
     baseSelection: string[];
   } | null>(null);
 
-  const [items, setItems] = useState<SceneItem[]>(() => initialLayout().items);
+  const [items, setItems] = useState<SceneItem[]>(initialItems);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const setSelected = useCallback((uid: string | null) => setSelectedIds(uid ? [uid] : []), []);
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
@@ -639,6 +659,7 @@ export default function Home() {
     localStorage.setItem("loadout-lab-layout-mode", layoutMode);
     localStorage.setItem("loadout-lab-canvas-height", String(canvasHeight));
     localStorage.setItem("1shot-slot-layout-version", "2");
+    localStorage.setItem(TITLE_OBJECT_KEY, "1");
   }, [layoutMode, canvasHeight]);
 
   useEffect(() => {
@@ -781,15 +802,21 @@ export default function Home() {
     };
   }, [recentMatches]);
 
-  const pageTitle = useMemo(() => brandSettings.autoTitle ? buildAutoTitle(items, brandSettings.country) : brandSettings.title, [items, brandSettings]);
-  const drawSettings = useMemo(() => ({ ...brandSettings, title: pageTitle }), [brandSettings, pageTitle]);
+  const titleObject = items.find((item) => item.isTitle);
+  const titleIsAuto = brandSettings.autoTitle && titleObject?.autoText !== false;
+  const autoTitleText = useMemo(() => buildAutoTitle(items, brandSettings.country), [items, brandSettings.country]);
+  /** Items as shown: the automatic title gets its current text, and is hidden while there is nothing to describe. */
+  const sceneItems = useMemo(() => items
+    .filter((item) => !item.isTitle || !item.autoText || autoTitleText)
+    .map((item) => item.isTitle && item.autoText ? { ...item, text: autoTitleText, name: autoTitleText } : item), [items, autoTitleText]);
+  const ensureTitle = (list: SceneItem[]) => brandSettings.autoTitle ? withTitleObject(list, brandSettings.titleColor) : list;
   const pageCount = useMemo(() => layoutMode === "pages"
     ? Math.max(1, ...items.map((item) => (item.layoutPage || 0) + 1))
     : 1, [items, layoutMode]);
   const visibleItems = useMemo(() => layoutMode === "pages"
-    ? items.filter((item) => (item.layoutPage || 0) === currentPage)
-    : items, [items, layoutMode, currentPage]);
-  const selectedItems = items.filter((item) => selectedIds.includes(item.uid));
+    ? sceneItems.filter((item) => item.isTitle || (item.layoutPage || 0) === currentPage)
+    : sceneItems, [sceneItems, layoutMode, currentPage]);
+  const selectedItems = sceneItems.filter((item) => selectedIds.includes(item.uid));
   const current = selectedItems[0];
   const canOutline = Boolean(selectedItems.length && selectedItems.every((item) => item.imageUrl && ["rifle", "sniper", "sidearm", "melee"].includes(item.type)));
   const selectionBounds = selectedItems.length ? {
@@ -803,9 +830,9 @@ export default function Home() {
     const ctx = canvasRef.current?.getContext("2d");
     if (ctx) {
       ctx.setTransform(PREVIEW_SCALE, 0, 0, PREVIEW_SCALE, 0, 0);
-      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, drawSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL, new Set(failedImages.current.keys()));
+      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL, new Set(failedImages.current.keys()));
     }
-  }, [visibleItems, selectedIds, vp, rp, kc, bgUrl, imageRevision, canvasHeight, selectionRect, drawSettings, activePage]);
+  }, [visibleItems, selectedIds, vp, rp, kc, bgUrl, imageRevision, canvasHeight, selectionRect, brandSettings, activePage]);
 
   const addAsset = (asset: LibraryAsset) => {
     const same = items.filter((item) => item.type === asset.type).length;
@@ -823,7 +850,7 @@ export default function Home() {
     uidSequence.current += 1;
     const item: SceneItem = { ...asset, uid: `${asset.id}-${uidSequence.current}`, ...p, rotation: 0, layoutPage: currentPage };
     if (isWeaponItem(item)) {
-      const arranged = arrangeGroupedItems([...items, item], layoutMode);
+      const arranged = arrangeGroupedItems(ensureTitle([...items, item]), layoutMode);
       setItems(arranged.items);
       setCanvasHeight(arranged.height);
       setCurrentPage(arranged.items.find((entry) => entry.uid === item.uid)?.layoutPage || 0);
@@ -847,9 +874,21 @@ export default function Home() {
     flash("文字已加入畫布");
   };
 
-  const updateCurrent = (patch: Partial<SceneItem>) => setItems((previous) => previous.map((item) => selectedIds.includes(item.uid) ? { ...item, ...patch } : item));
+  const updateCurrent = (patch: Partial<SceneItem>) => {
+    // Typing into the title makes it manual; its colour is remembered for the next account.
+    if (patch.textColor && current?.isTitle) patchTitle({ titleColor: patch.textColor });
+    setItems((previous) => previous.map((item) => selectedIds.includes(item.uid) ? { ...item, ...patch, ...(item.isTitle && patch.text !== undefined ? { autoText: false } : {}) } : item));
+  };
+  const toggleAutoTitle = (enabled: boolean) => {
+    patchTitle({ autoTitle: enabled });
+    setItems((previous) => enabled
+      ? withTitleObject(previous, brandSettings.titleColor).map((item) => item.isTitle ? { ...item, autoText: true } : item)
+      : previous.map((item) => item.isTitle && item.autoText ? { ...item, autoText: false, text: autoTitleText, name: autoTitleText } : item));
+  };
   const deleteCurrent = () => {
     if (!selectedIds.length) return;
+    // Without this, the next added skin would bring a deleted title back.
+    if (selectedItems.some((item) => item.isTitle)) patchTitle({ autoTitle: false });
     setItems((previous) => previous.filter((item) => !selectedIds.includes(item.uid)));
     setSelected(null);
     flash(`已刪除 ${selectedIds.length} 個選取項目`);
@@ -858,14 +897,14 @@ export default function Home() {
     if (!selectedItems.length) return;
     const clones = selectedItems.map((item) => {
       uidSequence.current += 1;
-      return { ...item, uid: `${item.id}-${uidSequence.current}`, x: item.x + 24, y: item.y + 24 };
+      return { ...item, isTitle: undefined, autoText: undefined, uid: `${item.id}-${uidSequence.current}`, x: item.x + 24, y: item.y + 24 };
     });
     setItems((previous) => [...previous, ...clones]);
     setSelectedIds(clones.map((item) => item.uid));
   };
 
   const arrangeCollection = () => {
-    const arranged = arrangeGroupedItems(items, layoutMode);
+    const arranged = arrangeGroupedItems(ensureTitle(items), layoutMode);
     setItems(arranged.items);
     setCanvasHeight(arranged.height);
     setCurrentPage(0);
@@ -965,14 +1004,6 @@ export default function Home() {
     const origins = items.filter((item) => nextSelected.includes(item.uid)).map((item) => ({ uid: item.uid, x: item.x, y: item.y, w: item.w, h: item.h }));
     dragRef.current = { mode: resize ? "resize" : "move", startX: point.x, startY: point.y, ids: nextSelected, origins, baseSelection: [] };
   };
-  const editTitle = (event: MouseEvent<HTMLCanvasElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) * W / rect.width;
-    const y = (event.clientY - rect.top) * canvasHeight / rect.height;
-    if (y % H > TITLE_HEIGHT || visibleItems.some((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h)) return;
-    titleInputRef.current?.focus();
-    titleInputRef.current?.select();
-  };
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
     if (!dragRef.current) return;
     const point = coords(event);
@@ -1052,10 +1083,10 @@ export default function Home() {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("無法建立匯出畫布");
     ctx.scale(brandSettings.exportScale, brandSettings.exportScale);
-    const exportItems = layoutMode === "pages" ? items.filter((item) => (item.layoutPage || 0) === page) : items;
+    const exportItems = layoutMode === "pages" ? sceneItems.filter((item) => item.isTitle || (item.layoutPage || 0) === page) : sceneItems;
     if (exportItems.some((item) => item.imageUrl && failedImages.current.has(item.uid))) throw new Error("有素材圖片載入失敗，請刪除顯示「圖片載入失敗」的項目後重新加入");
     if (exportItems.some((item) => item.imageUrl && !imageRefs.current.has(item.uid))) throw new Error("素材圖片尚未載入完成");
-    drawScene(ctx, exportItems, [], vp, rp, kc, logicalHeight, bgImageRef.current, imageRefs.current, null, brandLogoRef.current, drawSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
+    drawScene(ctx, exportItems, [], vp, rp, kc, logicalHeight, bgImageRef.current, imageRefs.current, null, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
     return canvas;
   };
 
@@ -1173,7 +1204,7 @@ export default function Home() {
         h: 60,
         rotation: 0,
       }));
-      const arrangedImport = arrangeGroupedItems([...items, ...imported], layoutMode);
+      const arrangedImport = arrangeGroupedItems(ensureTitle([...items, ...imported]), layoutMode);
       setItems(arrangedImport.items);
       setCanvasHeight(arrangedImport.height);
       setCurrentPage(0);
@@ -1525,26 +1556,20 @@ export default function Home() {
           </div>
           {layoutMode === "pages" && <div className="page-controls"><button aria-label="上一頁" disabled={currentPage === 0} onClick={() => { setCurrentPage((page) => Math.max(0, page - 1)); setSelected(null); }}><ArrowUp size={16} /></button><strong>第 {currentPage + 1} / {pageCount} 頁</strong><button aria-label="下一頁" disabled={currentPage >= pageCount - 1} onClick={() => { setCurrentPage((page) => Math.min(pageCount - 1, page + 1)); setSelected(null); }}><ArrowDown size={16} /></button><button className="export-pages" onClick={() => void exportAllPages()}><DownloadSimple size={16} />全部頁面 ZIP</button></div>}
           <div className="output-settings">
-            <label>圖片上方文字<textarea ref={titleInputRef} aria-label="圖片上方文字" rows={2} maxLength={80} placeholder="在這裡輸入標題、帳號介紹或備註…" value={pageTitle} onChange={(event) => patchTitle({ title: event.target.value, autoTitle: false })} /></label>
             <label>匯出畫質<select aria-label="匯出畫質" value={brandSettings.exportScale} onChange={(event) => setBrandSettings((settings) => ({ ...settings, exportScale: Number(event.target.value) }))}><option value={2}>2 倍 · 2400 px 寬</option><option value={3}>3 倍 · 3600 px 寬（推薦）</option><option value={4}>4 倍 · 4800 px 寬</option></select></label>
             <div className="title-options">
-              <label className="check-row"><input type="checkbox" checked={brandSettings.autoTitle} onChange={(event) => patchTitle(event.target.checked ? { autoTitle: true } : { autoTitle: false, title: pageTitle })} /><span>自動標題（特效槍/特效刀 國家）</span></label>
-              <select aria-label="帳號國家" value={brandSettings.country} disabled={!brandSettings.autoTitle} onChange={(event) => patchTitle({ country: event.target.value })}>
+              <label className="check-row"><input type="checkbox" checked={titleIsAuto} onChange={(event) => toggleAutoTitle(event.target.checked)} /><span>自動標題（特效槍/特效刀 國家）</span></label>
+              <select aria-label="帳號國家" value={brandSettings.country} disabled={!titleIsAuto} onChange={(event) => patchTitle({ country: event.target.value })}>
                 <option value="">不顯示國家</option>
                 {Object.entries(COUNTRIES).map(([code, entry]) => <option key={code} value={code}>{entry.name}（{entry.short}）</option>)}
                 {brandSettings.country && !COUNTRIES[brandSettings.country] && <option value={brandSettings.country}>{brandSettings.country.toUpperCase()}</option>}
               </select>
-              <div className="title-colors" role="group" aria-label="文字顏色">
-                <span>文字顏色</span>
-                {TITLE_COLORS.map((color) => <button key={color} type="button" className={brandSettings.titleColor.toLowerCase() === color ? "selected" : ""} style={{ backgroundColor: color }} aria-label={`文字顏色 ${color}`} aria-pressed={brandSettings.titleColor.toLowerCase() === color} onClick={() => patchTitle({ titleColor: color })} />)}
-                <input aria-label="自訂文字顏色" title="自訂顏色" type="color" value={brandSettings.titleColor} onChange={(event) => patchTitle({ titleColor: event.target.value })} />
-              </div>
             </div>
-            <small>可直接修改文字，或在圖片上雙擊標題編輯；修改後會改為手動標題。Riot 匯入時會自動判斷國家。PNG 保留透明背景。</small>
+            <small>點選圖片上的標題，就能像「加入文字」一樣拖曳、改字、改顏色和大小；改過文字後不再自動更新，重新勾選即可恢復。</small>
           </div>
           <div className="editor-stage">
             <div className={`canvas-wrap ${layoutMode === "long" ? "long-canvas" : ""}`}>
-              <canvas ref={canvasRef} width={W * PREVIEW_SCALE} height={canvasHeight * PREVIEW_SCALE} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onDoubleClick={editTitle} aria-label="可拖曳並可框選多個造型的特戰收藏畫布" />
+              <canvas ref={canvasRef} width={W * PREVIEW_SCALE} height={canvasHeight * PREVIEW_SCALE} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} aria-label="可拖曳並可框選多個造型的特戰收藏畫布" />
               {!items.length && <div className="empty-hint"><span>開始製作</span><strong>把你的收藏放上畫布</strong><small>選擇造型或匯入收藏，開始自由排版。</small><div><button onClick={openLibrary}><FolderSimple size={17} />選擇造型</button><button onClick={openImport}><UploadSimple size={17} />Riot 匯入</button></div></div>}
             </div>
             {current && <aside className="inspector-panel panel" aria-label="編輯選取項目">

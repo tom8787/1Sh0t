@@ -102,13 +102,15 @@ export const COUNTRIES: Record<string, { name: string; short: string }> = {
   usa: { name: "美國", short: "美" },
 };
 
-/** "50/9 台 22 24套 23暴徒": effect guns / effect knives, country, then Champions sets and single pieces. */
+/** "50/9 台 22 24套 23暴徒 VCT 25": effect guns / effect knives, country, Champions sets and single pieces, then VCT knives. */
 export function buildAutoTitle(items: (CollectionItem & { id: string; isEffect?: boolean })[], country: string) {
   const owned = [...new Map(items.filter((item) => WEAPON_TYPES.includes(item.type)).map((item) => [item.id, item])).values()];
   if (!owned.length) return "";
   const effects = owned.filter((item) => item.isEffect);
   const knives = effects.filter((item) => item.type === "melee").length;
   const years = new Map<string, { gun?: string; knife?: string }>();
+  const releases = new Set(owned.map((item) => exclusiveRelease(item)?.key));
+  const vct = ["25", "26"].filter((year) => releases.has(`vct-20${year}`));
   owned.forEach((item) => {
     const key = exclusiveRelease(item)?.key;
     if (!key?.startsWith("champions-")) return;
@@ -124,10 +126,12 @@ export function buildAutoTitle(items: (CollectionItem & { id: string; isEffect?:
     COUNTRIES[country]?.short || country.toUpperCase(),
     sets.length ? `${sets.join(" ")}套` : "",
     ...singles,
+    vct.length ? `VCT ${vct.join(" ")}` : "",
+    releases.has("lockin-2023") ? "LOCK//IN" : "",
   ].filter(Boolean).join(" ");
 }
 
-/** True when the sheet starting at `top` has retired skins in its header, so the title must make room. */
+/** True when the sheet starting at `top` has retired skins in its header, so header details must make room. */
 export function hasExclusiveHeader(items: CollectionItem[], top: number) {
   return items.some((item) => item.y >= top && item.y < top + TITLE_HEIGHT && item.x + item.w > EXCLUSIVE_AREA.x && Boolean(exclusiveRelease(item)));
 }
@@ -175,6 +179,72 @@ export function migrateTitleSpace<T extends CollectionItem>(items: T[], mode: "s
   return items.map((item) => ({ ...item, y: item.y + TITLE_HEIGHT * (mode === "long" ? Math.floor(item.y / COLLECTION_HEIGHT) + 1 : 1) }));
 }
 
+/** Typical width / height of the skin artwork, by COLLECTION_SLOTS label; others are close to a rifle. */
+const ARTWORK_ASPECT: Record<string, number> = {
+  "制式手槍": 1.5, "短管": 3.5, "狂弒": 1.45, "鬼魅": 3, "神射": 2.2, "盜賊": 1.75,
+  "刺針": 2.8, "惡靈": 3, "重砲": 5.6, "判官": 3.6,
+  "鬥牛犬": 3.6, "捍衛者": 4.9, "幻象": 4.3, "暴徒": 3.5, "守望者": 3.6, "近戰武器": 1.85,
+  "警長": 5.6, "逃犯": 4.9, "間諜": 5.1, "戰神": 5.6, "奧丁": 4.1,
+};
+const ARTWORK_GAP = 4;
+/** An empty neighbouring box is only borrowed when it makes the artwork at least this much larger. */
+const BORROW_GAIN = 1.15;
+
+type Slot = (typeof COLLECTION_SLOTS)[number];
+type Region = { x: number; y: number; w: number; h: number };
+
+/** Space for artwork inside a box, below its label; crowded weapons also use the gutters beside it. */
+function artworkRegion(slot: Slot, count: number): Region {
+  const bleed = count >= 5 ? 12 : -8;
+  return { x: slot.x - bleed, y: slot.y + 22, w: slot.w + bleed * 2, h: slot.h - 27 };
+}
+
+function regionGrid(region: Region, size: number, aspect: number) {
+  return {
+    columns: Math.floor((region.w + ARTWORK_GAP) / (size + ARTWORK_GAP)),
+    rows: Math.floor((region.h + ARTWORK_GAP) / (size / aspect + ARTWORK_GAP)),
+  };
+}
+
+/** Largest artwork width at which every skin fits in the regions together. */
+function largestArtwork(regions: Region[], count: number, aspect: number) {
+  for (let size = 260; size > 8; size -= 0.5) {
+    const room = regions.reduce((total, region) => {
+      const { columns, rows } = regionGrid(region, size, aspect);
+      return total + columns * rows;
+    }, 0);
+    if (room >= count) return size;
+  }
+  return 8;
+}
+
+/** Boxes used by each weapon on one sheet: its own, plus empty ones next to it, smallest artwork first. */
+function assignBoxes(counts: Map<Slot, number>) {
+  const claims = [...counts].map(([slot, count]) => {
+    const column = COLLECTION_SLOTS.filter((entry) => entry.x === slot.x).sort((a, b) => a.y - b.y);
+    const aspect = ARTWORK_ASPECT[slot.label] || 3.6;
+    const boxes: Slot[] = [slot];
+    return { slot, count, aspect, column, boxes, size: largestArtwork([artworkRegion(slot, count)], count, aspect) };
+  });
+  const area = (claim: (typeof claims)[number]) => claim.size * claim.size / claim.aspect;
+  const taken = new Set<Slot>(counts.keys());
+  for (;;) {
+    let best: { claim: (typeof claims)[number]; box: Slot; size: number } | undefined;
+    for (const claim of claims) {
+      const positions = claim.boxes.map((box) => claim.column.indexOf(box));
+      for (const box of [claim.column[Math.max(...positions) + 1], claim.column[Math.min(...positions) - 1]]) {
+        if (!box || taken.has(box)) continue;
+        const size = largestArtwork([...claim.boxes, box].map((entry) => artworkRegion(entry, claim.count)), claim.count, claim.aspect);
+        if (size >= claim.size * BORROW_GAIN && (!best || area(claim) < area(best.claim) || (claim === best.claim && size > best.size))) best = { claim, box, size };
+      }
+    }
+    if (!best) return claims;
+    taken.add(best.box);
+    best.claim.boxes.push(best.box);
+    best.claim.size = best.size;
+  }
+}
+
 /** Import, manual additions and auto-arrange use the exact same rectangles as rendering. */
 export function arrangeCollectionItems<T extends CollectionItem>(items: T[], mode: "single" | "long" | "pages") {
   const groups = new Map<(typeof COLLECTION_SLOTS)[number], T[]>();
@@ -187,26 +257,36 @@ export function arrangeCollectionItems<T extends CollectionItem>(items: T[], mod
   const header = arrangeExclusives(exclusives, mode);
   const arranged = new Map<string, T>(header.arranged.map((item) => [item.uid, item]));
   let pages = Math.max(1, header.sheets);
+  const chunks: Map<Slot, T[]>[] = [];
   groups.forEach((group, slot) => {
     const ordered = [...group].sort((a, b) => a.name.localeCompare(b.name, "zh-TW"));
     const capacity = mode === "single" ? ordered.length : 6;
     const sheets = Math.ceil(ordered.length / capacity);
     pages = Math.max(pages, sheets);
     for (let sheet = 0; sheet < sheets; sheet += 1) {
-      const chunk = ordered.slice(sheet * capacity, (sheet + 1) * capacity);
-      const innerW = slot.w - 20;
-      const innerH = slot.h - 32;
-      const columns = Math.min(chunk.length, Math.max(1, Math.ceil(Math.sqrt(chunk.length * innerW / (innerH * 3)))));
-      const rows = Math.ceil(chunk.length / columns);
-      const w = innerW / columns;
-      const h = innerH / rows;
-      const gap = Math.min(3, w / 8, h / 8);
-      chunk.forEach((item, index) => arranged.set(item.uid, {
-        ...item, x: slot.x + 10 + index % columns * w + gap,
-        y: slot.y + 24 + Math.floor(index / columns) * h + gap + (mode === "long" ? sheet * PAGE_HEIGHT : 0),
-        w: w - gap * 2, h: h - gap * 2, rotation: 0, layoutPage: mode === "pages" ? sheet : 0,
-      }));
+      chunks[sheet] ??= new Map();
+      chunks[sheet].set(slot, ordered.slice(sheet * capacity, (sheet + 1) * capacity));
     }
+  });
+  chunks.forEach((chunk, sheet) => {
+    const claims = assignBoxes(new Map([...chunk].map(([slot, group]) => [slot, group.length])));
+    claims.forEach(({ slot, count, aspect, boxes, size }) => {
+      const waiting = [...chunk.get(slot)!];
+      boxes.forEach((box) => {
+        const region = artworkRegion(box, count);
+        const grid = regionGrid(region, size, aspect);
+        const group = waiting.splice(0, grid.columns * grid.rows);
+        const columns = Math.min(group.length, grid.columns);
+        const cellW = region.w / columns;
+        const cellH = region.h / Math.ceil(group.length / columns);
+        group.forEach((item, index) => arranged.set(item.uid, {
+          ...item,
+          x: region.x + (index % columns + 0.5) * cellW - size / 2,
+          y: region.y + (Math.floor(index / columns) + 0.5) * cellH - size / aspect / 2 + (mode === "long" ? sheet * PAGE_HEIGHT : 0),
+          w: size, h: size / aspect, rotation: 0, layoutPage: mode === "pages" ? sheet : 0,
+        }));
+      });
+    });
   });
   const nextItems = items.map((item) => arranged.get(item.uid) || item);
   if (mode === "pages") pages = Math.max(pages, ...nextItems.map((item) => (item.layoutPage || 0) + 1));
@@ -252,8 +332,22 @@ export function drawCollectionFrame(
   ctx.restore();
 }
 
-export type BrandSettings = { enabled: boolean; opacity: number; scale: number; showMetadata: boolean; frameColor: string; frameOpacity: number; title: string; autoTitle: boolean; country: string; titleColor: string; exportScale: number };
-export const DEFAULT_BRAND_SETTINGS: BrandSettings = { enabled: true, opacity: 0.25, scale: 0.86, showMetadata: false, frameColor: "#8494a7", frameOpacity: 0.18, title: "", autoTitle: true, country: "", titleColor: "#243044", exportScale: 3 };
+export type BrandSettings = { enabled: boolean; opacity: number; scale: number; showMetadata: boolean; frameColor: string; frameOpacity: number; autoTitle: boolean; country: string; titleColor: string; exportScale: number };
+export const DEFAULT_BRAND_SETTINGS: BrandSettings = { enabled: true, opacity: 0.25, scale: 0.86, showMetadata: false, frameColor: "#8494a7", frameOpacity: 0.18, autoTitle: true, country: "", titleColor: "#243044", exportScale: 3 };
+
+/** Set once the old header title setting has been turned into a text object. */
+export const TITLE_OBJECT_KEY = "1shot-title-object";
+
+/** Title typed by hand in the old header field, until it has been migrated. */
+export function legacyManualTitle() {
+  if (typeof window === "undefined" || localStorage.getItem(TITLE_OBJECT_KEY)) return "";
+  try {
+    const saved = JSON.parse(localStorage.getItem("1shot-brand-settings") || "null");
+    return saved && saved.autoTitle !== true && typeof saved.title === "string" ? saved.title.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+  } catch {
+    return "";
+  }
+}
 
 export function readBrandSettings(): BrandSettings {
   if (typeof window === "undefined") return DEFAULT_BRAND_SETTINGS;
@@ -267,9 +361,8 @@ export function readBrandSettings(): BrandSettings {
       showMetadata: saved.showMetadata === true,
       frameColor: typeof saved.frameColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.frameColor) ? saved.frameColor : DEFAULT_BRAND_SETTINGS.frameColor,
       frameOpacity: Number.isFinite(saved.frameOpacity) ? Math.max(0, Math.min(1, saved.frameOpacity)) : DEFAULT_BRAND_SETTINGS.frameOpacity,
-      title: typeof saved.title === "string" ? saved.title.slice(0, 80) : "",
-      // A title typed before automatic titles existed is kept.
-      autoTitle: typeof saved.autoTitle === "boolean" ? saved.autoTitle : !saved.title,
+      // Before the title became a text object, "off" with a title only meant that it was typed by hand.
+      autoTitle: saved.autoTitle !== false || Boolean(legacyManualTitle()),
       country: typeof saved.country === "string" && /^[a-z]{3}$/.test(saved.country) ? saved.country : "",
       titleColor: typeof saved.titleColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.titleColor) ? saved.titleColor : DEFAULT_BRAND_SETTINGS.titleColor,
       exportScale: [2, 3, 4].includes(saved.exportScale) ? saved.exportScale : DEFAULT_BRAND_SETTINGS.exportScale,
@@ -277,34 +370,6 @@ export function readBrandSettings(): BrandSettings {
   } catch {
     return DEFAULT_BRAND_SETTINGS;
   }
-}
-
-export function drawPageTitle(ctx: CanvasRenderingContext2D, width: number, height: number, settings: BrandSettings, items: CollectionItem[] = []) {
-  if (!settings.title.trim()) return;
-  for (let top = 0; top < height; top += PAGE_HEIGHT) {
-    drawTitleLines(ctx, top, hasExclusiveHeader(items, top) ? EXCLUSIVE_AREA.x : width, settings);
-  }
-}
-
-function drawTitleLines(ctx: CanvasRenderingContext2D, top: number, width: number, settings: BrandSettings) {
-  ctx.save();
-  ctx.fillStyle = settings.titleColor;
-  ctx.font = '700 32px Arial, "Microsoft JhengHei", sans-serif';
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const lines: string[] = [];
-  let line = "";
-  for (const character of settings.title.replace(/\r/g, "")) {
-    if (character === "\n" || ctx.measureText(line + character).width > width - 80) {
-      lines.push(line);
-      line = character === "\n" ? "" : character;
-    } else line += character;
-  }
-  if (line || !lines.length) lines.push(line);
-  const visible = lines.slice(0, 2);
-  if (lines.length > 2) visible[1] = visible[1].slice(0, -1) + "…";
-  visible.forEach((text, index) => ctx.fillText(text, width / 2, top + TITLE_HEIGHT / 2 + (index - (visible.length - 1) / 2) * 42, width - 80));
-  ctx.restore();
 }
 
 /** Shared by the editor and every PNG/ZIP page; artwork is drawn behind scene objects. */
