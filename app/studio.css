@@ -263,5 +263,6 @@ svg { flex-shrink: 0; }
 .output-settings .title-options { order: -1; align-self: end; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .output-settings .title-options .check-row { flex-direction: row; align-self: auto; }
 .output-settings .title-options select { width: auto; min-width: 160px; }
+.title-problem { color: #bc3f4b; font-size: 12px; font-weight: 600; }
 .output-settings small { grid-column: 1 / -1; color: #738094; font-size: 11px; }
 @media (max-width: 680px) { .output-settings { grid-template-columns: minmax(0,1fr); } }

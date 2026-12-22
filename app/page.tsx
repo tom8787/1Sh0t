@@ -413,15 +413,37 @@ function arrangeGroupedItems(sceneItems: SceneItem[], mode: LayoutMode): LayoutR
   return arrangeCollectionItems(sceneItems, mode);
 }
 
-/** Registration country of the signed-in Riot account, or "" when Riot does not provide it. */
-async function fetchAccountCountry(accessToken: string) {
+const COUNTRY_ALPHA2: Record<string, string> = {
+  tw: "twn", ph: "phl", jp: "jpn", my: "mys", hk: "hkg", mo: "mac", sg: "sgp",
+  kr: "kor", th: "tha", vn: "vnm", id: "idn", in: "ind", au: "aus", us: "usa",
+};
+
+function normalizeCountry(value: unknown) {
+  const code = String(value || "").trim().toLowerCase();
+  return COUNTRY_ALPHA2[code] || (/^[a-z]{3}$/.test(code) ? code : "");
+}
+
+function tokenCountry(token: string | null) {
   try {
-    const response = await fetch("https://auth.riotgames.com/userinfo", { headers: { Authorization: `Bearer ${accessToken}` } });
-    if (!response.ok) return "";
-    const country = String((await response.json()).country || "").toLowerCase();
-    return /^[a-z]{3}$/.test(country) ? country : "";
+    const payload = (token || "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    // Only the account's own country: login_country is where the seller signed in, not where the account is from.
+    return normalizeCountry(JSON.parse(atob(payload.padEnd(Math.ceil(payload.length / 4) * 4, "="))).country);
   } catch {
     return "";
+  }
+}
+
+/** Registration country of the signed-in Riot account, or the reason it could not be read. */
+async function fetchAccountCountry(accessToken: string, idToken: string | null): Promise<{ country: string; problem: string }> {
+  const fromToken = tokenCountry(idToken) || tokenCountry(accessToken);
+  if (fromToken) return { country: fromToken, problem: "" };
+  try {
+    const response = await fetch("https://auth.riotgames.com/userinfo", { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!response.ok) return { country: "", problem: `Riot 回應錯誤 ${response.status}` };
+    const country = normalizeCountry((await response.json()).country);
+    return { country, problem: country ? "" : "Riot 沒有提供這個帳號的國家" };
+  } catch {
+    return { country: "", problem: "瀏覽器無法讀取 Riot 帳號資料" };
   }
 }
 
@@ -538,6 +560,9 @@ export default function Home() {
   const [region, setRegion] = useState("ap");
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState("");
+  /** Country picked in the import dialog; empty means detect it. */
+  const [importCountry, setImportCountry] = useState("");
+  const [countryProblem, setCountryProblem] = useState("");
   const [activePage, setActivePage] = useState<"editor" | "tools">(() => typeof window !== "undefined" && window.location.hash === "#/tools" ? "tools" : "editor");
   const [toolsTab, setToolsTab] = useState<UtilityTab>("overview");
   const [toolsLoading, setToolsLoading] = useState(false);
@@ -1154,17 +1179,19 @@ export default function Home() {
         "X-Riot-ClientPlatform": CLIENT_PLATFORM,
       };
       const pdHost = `https://pd.${region}.a.pvp.net`;
-      const [inventoryResponse, importWalletResponse, country] = await Promise.all([
+      const [inventoryResponse, importWalletResponse, detected] = await Promise.all([
         fetch(`${pdHost}/store/v1/entitlements/${encodeURIComponent(puuid)}`, { headers: riotHeaders }),
         fetch(`${pdHost}/store/v1/wallet/${encodeURIComponent(puuid)}`, { headers: riotHeaders }).catch(() => new Response(null, { status: 503 })),
-        fetchAccountCountry(accessToken),
+        importCountry ? { country: importCountry, problem: "" } : fetchAccountCountry(accessToken, idToken),
       ]);
       if (!inventoryResponse.ok) {
         if ([401, 403].includes(inventoryResponse.status)) throw new Error("Riot 驗證失敗，網址可能已過期，請重新登入。");
         throw new Error("無法讀取收藏。請確認分區是否正確，再重新嘗試。");
       }
       // Cleared when unknown, so a previous account's country never ends up on this one.
+      const { country, problem } = detected;
       setBrandSettings((settings) => ({ ...settings, country }));
+      setCountryProblem(problem);
       const inventory = await inventoryResponse.json();
       if (importWalletResponse.ok) {
         const walletJson = await importWalletResponse.json() as { Balances?: Record<string, number> };
@@ -1210,7 +1237,8 @@ export default function Home() {
       setCurrentPage(0);
       setSelected(imported[0]?.uid || null);
       setAuthUrl("");
-      setImportStatus(`完成：已匯入 ${imported.length} 個造型。${country ? "" : "無法判斷帳號國家，請在圖片上方文字旁手動選擇。"}`);
+      setImportCountry("");
+      setImportStatus(`完成：已匯入 ${imported.length} 個造型。${country ? "" : "無法判斷帳號國家，請在「自動標題」旁手動選擇。"}`);
       flash(`已從 Riot 匯入 ${imported.length} 個造型${country ? "" : "，請手動選擇帳號國家"}`);
       window.setTimeout(() => setImportOpen(false), 1100);
     } catch (error) {
@@ -1559,11 +1587,12 @@ export default function Home() {
             <label>匯出畫質<select aria-label="匯出畫質" value={brandSettings.exportScale} onChange={(event) => setBrandSettings((settings) => ({ ...settings, exportScale: Number(event.target.value) }))}><option value={2}>2 倍 · 2400 px 寬</option><option value={3}>3 倍 · 3600 px 寬（推薦）</option><option value={4}>4 倍 · 4800 px 寬</option></select></label>
             <div className="title-options">
               <label className="check-row"><input type="checkbox" checked={titleIsAuto} onChange={(event) => toggleAutoTitle(event.target.checked)} /><span>自動標題（特效槍/特效刀 國家）</span></label>
-              <select aria-label="帳號國家" value={brandSettings.country} disabled={!titleIsAuto} onChange={(event) => patchTitle({ country: event.target.value })}>
+              <select aria-label="帳號國家" value={brandSettings.country} disabled={!titleIsAuto} onChange={(event) => { patchTitle({ country: event.target.value }); setCountryProblem(""); }}>
                 <option value="">不顯示國家</option>
                 {Object.entries(COUNTRIES).map(([code, entry]) => <option key={code} value={code}>{entry.name}（{entry.short}）</option>)}
                 {brandSettings.country && !COUNTRIES[brandSettings.country] && <option value={brandSettings.country}>{brandSettings.country.toUpperCase()}</option>}
               </select>
+              {countryProblem && <span className="title-problem" role="status">沒讀到國家（{countryProblem}），請手動選擇</span>}
             </div>
             <small>點選圖片上的標題，就能像「加入文字」一樣拖曳、改字、改顏色和大小；改過文字後不再自動更新，重新勾選即可恢復。</small>
           </div>
@@ -1619,7 +1648,7 @@ export default function Home() {
           <div className="experimental"><strong>實驗性功能</strong><p>本站會在你的瀏覽器中直接向 Riot 讀取造型收藏；不會上傳、記錄或儲存驗證網址與登入資料。</p></div>
           <ol className="auth-steps"><li><a href={RIOT_LOGIN_URL} target="_blank" rel="noopener noreferrer">開啟 Riot 官方登入頁 ↗</a>，完成登入。</li><li>登入後畫面可能顯示錯誤頁，這是正常的。複製瀏覽器網址列中的<strong>完整網址</strong>。</li><li>貼到下方欄位，選擇帳號分區後按「開始匯入」。</li></ol>
           <label className="auth-field">驗證網址<textarea id="auth_token_input" value={authUrl} onChange={(event) => setAuthUrl(event.target.value)} placeholder="https://playvalorant.com/opt_in#access_token=…" autoComplete="off" spellCheck={false} /></label>
-          <div className="import-options"><label>帳號分區<select value={region} onChange={(event) => setRegion(event.target.value)}><option value="ap">亞太 AP（台灣）</option><option value="na">北美 NA</option><option value="eu">歐洲 EU</option><option value="kr">韓國 KR</option><option value="br">巴西 BR</option><option value="latam">拉丁美洲 LATAM</option></select></label><label className="check-row"><input id="only_skin_input" type="checkbox" checked={onlyEffects} onChange={(event) => setOnlyEffects(event.target.checked)} /><span>僅匯入特效槍皮</span></label></div>
+          <div className="import-options"><label>帳號分區<select value={region} onChange={(event) => setRegion(event.target.value)}><option value="ap">亞太 AP（台灣）</option><option value="na">北美 NA</option><option value="eu">歐洲 EU</option><option value="kr">韓國 KR</option><option value="br">巴西 BR</option><option value="latam">拉丁美洲 LATAM</option></select></label><label>帳號國家<select aria-label="匯入帳號國家" value={importCountry} onChange={(event) => setImportCountry(event.target.value)}><option value="">自動判斷</option>{Object.entries(COUNTRIES).map(([code, entry]) => <option key={code} value={code}>{entry.name}（{entry.short}）</option>)}</select></label><label className="check-row"><input id="only_skin_input" type="checkbox" checked={onlyEffects} onChange={(event) => setOnlyEffects(event.target.checked)} /><span>僅匯入特效槍皮</span></label></div>
           {importStatus && <div className={`import-status ${importStatus.startsWith("完成") ? "success" : ""}`}>{importStatus}</div>}
           <button id="verify_auth_button" className="primary-wide" disabled={importing || !authUrl.trim()} onClick={() => void importOwnedSkins()}>{importing ? <><span className="spinner" />匯入中，請勿關閉…</> : "開始匯入"}</button>
           <p className="token-note">安全提醒：驗證網址等同短效登入憑證，請勿貼給任何人。若離開此視窗，欄位內容會立即清除。</p>
