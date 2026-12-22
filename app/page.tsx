@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { AlignCenterHorizontal, ArrowDown, ArrowUp, ArrowsClockwise, ArrowsOutSimple, Check, Copy, DownloadSimple, FolderSimple, Image as ImageIcon, MagnifyingGlass, Minus, Plus, SlidersHorizontal, TextT, Trash, UploadSimple, Wrench, X } from "@phosphor-icons/react";
-import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, drawPageTitle, exclusiveRelease, hasExclusiveHeader, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, type BrandSettings } from "./brand-canvas";
+import { BRAND_BACKGROUND_URL, BRAND_LOGO_URL, COLLECTION_FRAME_URL, CANVAS_WIDTH, PAGE_HEIGHT, TITLE_HEIGHT, PREVIEW_SCALE, COLLECTION_HEIGHT, exportDimensions, migrateTitleSpace, drawPageTitle, exclusiveRelease, hasExclusiveHeader, buildAutoTitle, COUNTRIES, arrangeCollectionItems, drawBrandBackground, drawCollectionFrame, readBrandSettings, type BrandSettings } from "./brand-canvas";
 
 type AssetType = "rifle" | "sniper" | "sidearm" | "melee" | "bundle" | "card" | "charm" | "image" | "text";
 type CatalogCategory = "all" | "weapons" | "bundle" | "card" | "charm";
@@ -406,6 +406,18 @@ function arrangeGroupedItems(sceneItems: SceneItem[], mode: LayoutMode): LayoutR
   return arrangeCollectionItems(sceneItems, mode);
 }
 
+/** Registration country of the signed-in Riot account, or "" when Riot does not provide it. */
+async function fetchAccountCountry(accessToken: string) {
+  try {
+    const response = await fetch("https://auth.riotgames.com/userinfo", { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!response.ok) return "";
+    const country = String((await response.json()).country || "").toLowerCase();
+    return /^[a-z]{3}$/.test(country) ? country : "";
+  } catch {
+    return "";
+  }
+}
+
 function savedScene(): SceneItem[] {
   if (typeof window === "undefined") return [];
   try {
@@ -454,6 +466,7 @@ export default function Home() {
   const bgImageRef = useRef<HTMLImageElement | undefined>(undefined);
   const brandLogoRef = useRef<HTMLImageElement | undefined>(undefined);
   const [brandSettings, setBrandSettings] = useState(readBrandSettings);
+  const patchTitle = (patch: Partial<BrandSettings>) => setBrandSettings((settings) => ({ ...settings, ...patch }));
   const [frameColorDraft, setFrameColorDraft] = useState(() => readBrandSettings().frameColor);
   const [brandError, setBrandError] = useState("");
   const [libraryTab, setLibraryTab] = useState<"assets" | "background">("assets");
@@ -764,6 +777,8 @@ export default function Home() {
     };
   }, [recentMatches]);
 
+  const pageTitle = useMemo(() => brandSettings.autoTitle ? buildAutoTitle(items, brandSettings.country) : brandSettings.title, [items, brandSettings]);
+  const drawSettings = useMemo(() => ({ ...brandSettings, title: pageTitle }), [brandSettings, pageTitle]);
   const pageCount = useMemo(() => layoutMode === "pages"
     ? Math.max(1, ...items.map((item) => (item.layoutPage || 0) + 1))
     : 1, [items, layoutMode]);
@@ -784,9 +799,9 @@ export default function Home() {
     const ctx = canvasRef.current?.getContext("2d");
     if (ctx) {
       ctx.setTransform(PREVIEW_SCALE, 0, 0, PREVIEW_SCALE, 0, 0);
-      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL, new Set(failedImages.current.keys()));
+      drawScene(ctx, visibleItems, selectedIds, vp, rp, kc, canvasHeight, bgImageRef.current, imageRefs.current, selectionRect, brandLogoRef.current, drawSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL, new Set(failedImages.current.keys()));
     }
-  }, [visibleItems, selectedIds, vp, rp, kc, bgUrl, imageRevision, canvasHeight, selectionRect, brandSettings, activePage]);
+  }, [visibleItems, selectedIds, vp, rp, kc, bgUrl, imageRevision, canvasHeight, selectionRect, drawSettings, activePage]);
 
   const addAsset = (asset: LibraryAsset) => {
     const same = items.filter((item) => item.type === asset.type).length;
@@ -1028,7 +1043,7 @@ export default function Home() {
     const exportItems = layoutMode === "pages" ? items.filter((item) => (item.layoutPage || 0) === page) : items;
     if (exportItems.some((item) => item.imageUrl && failedImages.current.has(item.uid))) throw new Error("有素材圖片載入失敗，請刪除顯示「圖片載入失敗」的項目後重新加入");
     if (exportItems.some((item) => item.imageUrl && !imageRefs.current.has(item.uid))) throw new Error("素材圖片尚未載入完成");
-    drawScene(ctx, exportItems, [], vp, rp, kc, logicalHeight, bgImageRef.current, imageRefs.current, null, brandLogoRef.current, brandSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
+    drawScene(ctx, exportItems, [], vp, rp, kc, logicalHeight, bgImageRef.current, imageRefs.current, null, brandLogoRef.current, drawSettings, bgUrl === BRAND_BACKGROUND_URL || bgUrl === COLLECTION_FRAME_URL, bgUrl === COLLECTION_FRAME_URL);
     return canvas;
   };
 
@@ -1096,14 +1111,17 @@ export default function Home() {
         "X-Riot-ClientPlatform": CLIENT_PLATFORM,
       };
       const pdHost = `https://pd.${region}.a.pvp.net`;
-      const [inventoryResponse, importWalletResponse] = await Promise.all([
+      const [inventoryResponse, importWalletResponse, country] = await Promise.all([
         fetch(`${pdHost}/store/v1/entitlements/${encodeURIComponent(puuid)}`, { headers: riotHeaders }),
         fetch(`${pdHost}/store/v1/wallet/${encodeURIComponent(puuid)}`, { headers: riotHeaders }).catch(() => new Response(null, { status: 503 })),
+        fetchAccountCountry(accessToken),
       ]);
       if (!inventoryResponse.ok) {
         if ([401, 403].includes(inventoryResponse.status)) throw new Error("Riot 驗證失敗，網址可能已過期，請重新登入。");
         throw new Error("無法讀取收藏。請確認分區是否正確，再重新嘗試。");
       }
+      // Cleared when unknown, so a previous account's country never ends up on this one.
+      setBrandSettings((settings) => ({ ...settings, country }));
       const inventory = await inventoryResponse.json();
       if (importWalletResponse.ok) {
         const walletJson = await importWalletResponse.json() as { Balances?: Record<string, number> };
@@ -1149,8 +1167,8 @@ export default function Home() {
       setCurrentPage(0);
       setSelected(imported[0]?.uid || null);
       setAuthUrl("");
-      setImportStatus(`完成：已匯入 ${imported.length} 個造型。`);
-      flash(`已從 Riot 匯入 ${imported.length} 個造型`);
+      setImportStatus(`完成：已匯入 ${imported.length} 個造型。${country ? "" : "無法判斷帳號國家，請在圖片上方文字旁手動選擇。"}`);
+      flash(`已從 Riot 匯入 ${imported.length} 個造型${country ? "" : "，請手動選擇帳號國家"}`);
       window.setTimeout(() => setImportOpen(false), 1100);
     } catch (error) {
       setImportStatus(error instanceof Error ? error.message : "匯入失敗，請重新嘗試。");
@@ -1496,9 +1514,17 @@ export default function Home() {
           </div>
           {layoutMode === "pages" && <div className="page-controls"><button aria-label="上一頁" disabled={currentPage === 0} onClick={() => { setCurrentPage((page) => Math.max(0, page - 1)); setSelected(null); }}><ArrowUp size={16} /></button><strong>第 {currentPage + 1} / {pageCount} 頁</strong><button aria-label="下一頁" disabled={currentPage >= pageCount - 1} onClick={() => { setCurrentPage((page) => Math.min(pageCount - 1, page + 1)); setSelected(null); }}><ArrowDown size={16} /></button><button className="export-pages" onClick={() => void exportAllPages()}><DownloadSimple size={16} />全部頁面 ZIP</button></div>}
           <div className="output-settings">
-            <label>圖片上方文字<textarea aria-label="圖片上方文字" rows={2} maxLength={80} placeholder="在這裡輸入標題、帳號介紹或備註…" value={brandSettings.title} onChange={(event) => setBrandSettings((settings) => ({ ...settings, title: event.target.value }))} /></label>
+            <label>圖片上方文字<textarea aria-label="圖片上方文字" rows={2} maxLength={80} placeholder="在這裡輸入標題、帳號介紹或備註…" value={pageTitle} onChange={(event) => patchTitle({ title: event.target.value, autoTitle: false })} /></label>
             <label>匯出畫質<select aria-label="匯出畫質" value={brandSettings.exportScale} onChange={(event) => setBrandSettings((settings) => ({ ...settings, exportScale: Number(event.target.value) }))}><option value={2}>2 倍 · 2400 px 寬</option><option value={3}>3 倍 · 3600 px 寬（推薦）</option><option value={4}>4 倍 · 4800 px 寬</option></select></label>
-            <small>上方已預留文字空間，留空也能下載後自行加字。PNG 保留透明背景。</small>
+            <div className="title-options">
+              <label className="check-row"><input type="checkbox" checked={brandSettings.autoTitle} onChange={(event) => patchTitle(event.target.checked ? { autoTitle: true } : { autoTitle: false, title: pageTitle })} /><span>自動標題（特效槍/特效刀 國家）</span></label>
+              <select aria-label="帳號國家" value={brandSettings.country} disabled={!brandSettings.autoTitle} onChange={(event) => patchTitle({ country: event.target.value })}>
+                <option value="">不顯示國家</option>
+                {Object.entries(COUNTRIES).map(([code, entry]) => <option key={code} value={code}>{entry.name}（{entry.short}）</option>)}
+                {brandSettings.country && !COUNTRIES[brandSettings.country] && <option value={brandSettings.country}>{brandSettings.country.toUpperCase()}</option>}
+              </select>
+            </div>
+            <small>Riot 匯入時會自動判斷國家；直接修改文字會改為手動標題。PNG 保留透明背景。</small>
           </div>
           <div className="editor-stage">
             <div className={`canvas-wrap ${layoutMode === "long" ? "long-canvas" : ""}`}>

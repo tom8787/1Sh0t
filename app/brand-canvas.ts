@@ -65,6 +65,7 @@ const EXCLUSIVE_COLORS: Record<string, string> = {
   "champions-2024": "#f3a3b4",
   "champions-2025": "#6f8cff",
   "champions-2026": "#ff9f43",
+  "lockin-2023": "#2b3a67",
   "vct-2025": "#b07cff",
   "vct-2026": "#7ddc6a",
 };
@@ -73,14 +74,57 @@ const EXCLUSIVE_AREA = { x: 592, y: 6, w: 592, h: 128 };
 const EXCLUSIVES_PER_SHEET = 12;
 const EXCLUSIVE_OUTLINE = 6;
 
-/** Matches "Champions 2021 暴徒" and "2026 VCT 符印刃". */
+/** Matches "Champions 2021 暴徒", "VCT LOCK//IN 憐憫之刃" and "2026 VCT 符印刃". */
 export function exclusiveRelease(item: { type: string; name: string }) {
   if (!EXCLUSIVE_TYPES.includes(item.type)) return undefined;
   const champions = item.name.match(/champions\s*(20\d{2})/i);
   const vct = item.name.match(/vct\s*(?:20)?(2[56])(?!\d)/i) || item.name.match(/20(2[56])\s*vct/i);
-  const key = champions ? `champions-${champions[1]}` : vct ? `vct-20${vct[1]}` : "";
+  const key = champions ? `champions-${champions[1]}` : /lock\s*\/\/\s*in/i.test(item.name) ? "lockin-2023" : vct ? `vct-20${vct[1]}` : "";
   const color = EXCLUSIVE_COLORS[key];
   return color ? { key, year: Number(key.slice(-4)), color } : undefined;
+}
+
+/** Riot account country (ISO 3166 alpha-3, lower case) to the short form used in sale titles. */
+export const COUNTRIES: Record<string, { name: string; short: string }> = {
+  twn: { name: "台灣", short: "台" },
+  phl: { name: "菲律賓", short: "菲" },
+  jpn: { name: "日本", short: "日" },
+  mys: { name: "馬來西亞", short: "馬" },
+  hkg: { name: "香港", short: "港" },
+  mac: { name: "澳門", short: "澳門" },
+  sgp: { name: "新加坡", short: "新" },
+  kor: { name: "韓國", short: "韓" },
+  tha: { name: "泰國", short: "泰" },
+  vnm: { name: "越南", short: "越" },
+  idn: { name: "印尼", short: "印尼" },
+  ind: { name: "印度", short: "印度" },
+  aus: { name: "澳洲", short: "澳洲" },
+  usa: { name: "美國", short: "美" },
+};
+
+/** "50/9 台 22 24套 23暴徒": effect guns / effect knives, country, then Champions sets and single pieces. */
+export function buildAutoTitle(items: (CollectionItem & { id: string; isEffect?: boolean })[], country: string) {
+  const owned = [...new Map(items.filter((item) => WEAPON_TYPES.includes(item.type)).map((item) => [item.id, item])).values()];
+  if (!owned.length) return "";
+  const effects = owned.filter((item) => item.isEffect);
+  const knives = effects.filter((item) => item.type === "melee").length;
+  const years = new Map<string, { gun?: string; knife?: string }>();
+  owned.forEach((item) => {
+    const key = exclusiveRelease(item)?.key;
+    if (!key?.startsWith("champions-")) return;
+    const year = key.slice(-2);
+    const piece = item.name.replace(/champions\s*20\d{2}\s*/i, "").trim();
+    years.set(year, { ...years.get(year), [item.type === "melee" ? "knife" : "gun"]: piece });
+  });
+  const ordered = [...years].sort(([a], [b]) => a.localeCompare(b));
+  const sets = ordered.filter(([, owns]) => owns.gun && owns.knife).map(([year]) => year);
+  const singles = ordered.filter(([, owns]) => !owns.gun || !owns.knife).map(([year, owns]) => `${year}${owns.gun || owns.knife}`);
+  return [
+    `${effects.length - knives}/${knives}`,
+    COUNTRIES[country]?.short || country.toUpperCase(),
+    sets.length ? `${sets.join(" ")}套` : "",
+    ...singles,
+  ].filter(Boolean).join(" ");
 }
 
 /** True when the sheet starting at `top` has retired skins in its header, so the title must make room. */
@@ -208,8 +252,8 @@ export function drawCollectionFrame(
   ctx.restore();
 }
 
-export type BrandSettings = { enabled: boolean; opacity: number; scale: number; showMetadata: boolean; frameColor: string; frameOpacity: number; title: string; titleColor: string; exportScale: number };
-export const DEFAULT_BRAND_SETTINGS: BrandSettings = { enabled: true, opacity: 0.25, scale: 0.86, showMetadata: false, frameColor: "#8494a7", frameOpacity: 0.18, title: "", titleColor: "#243044", exportScale: 3 };
+export type BrandSettings = { enabled: boolean; opacity: number; scale: number; showMetadata: boolean; frameColor: string; frameOpacity: number; title: string; autoTitle: boolean; country: string; titleColor: string; exportScale: number };
+export const DEFAULT_BRAND_SETTINGS: BrandSettings = { enabled: true, opacity: 0.25, scale: 0.86, showMetadata: false, frameColor: "#8494a7", frameOpacity: 0.18, title: "", autoTitle: true, country: "", titleColor: "#243044", exportScale: 3 };
 
 export function readBrandSettings(): BrandSettings {
   if (typeof window === "undefined") return DEFAULT_BRAND_SETTINGS;
@@ -224,6 +268,9 @@ export function readBrandSettings(): BrandSettings {
       frameColor: typeof saved.frameColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.frameColor) ? saved.frameColor : DEFAULT_BRAND_SETTINGS.frameColor,
       frameOpacity: Number.isFinite(saved.frameOpacity) ? Math.max(0, Math.min(1, saved.frameOpacity)) : DEFAULT_BRAND_SETTINGS.frameOpacity,
       title: typeof saved.title === "string" ? saved.title.slice(0, 80) : "",
+      // A title typed before automatic titles existed is kept.
+      autoTitle: typeof saved.autoTitle === "boolean" ? saved.autoTitle : !saved.title,
+      country: typeof saved.country === "string" && /^[a-z]{3}$/.test(saved.country) ? saved.country : "",
       titleColor: typeof saved.titleColor === "string" && /^#[0-9a-f]{6}$/i.test(saved.titleColor) ? saved.titleColor : DEFAULT_BRAND_SETTINGS.titleColor,
       exportScale: [2, 3, 4].includes(saved.exportScale) ? saved.exportScale : DEFAULT_BRAND_SETTINGS.exportScale,
     };
