@@ -66,6 +66,7 @@ const EXCLUSIVE_COLORS: Record<string, string> = {
   "champions-2025": "#6f8cff",
   "champions-2026": "#ff9f43",
   "lockin-2023": "#2b3a67",
+  "ignite-fan": "#e83ee0",
   "vct-2025": "#b07cff",
   "vct-2026": "#7ddc6a",
 };
@@ -74,14 +75,14 @@ const EXCLUSIVE_AREA = { x: 592, y: 6, w: 592, h: 128 };
 const EXCLUSIVES_PER_SHEET = 12;
 const EXCLUSIVE_OUTLINE = 6;
 
-/** Matches "Champions 2021 暴徒", "VCT LOCK//IN 憐憫之刃" and "2026 VCT 符印刃". */
+/** Matches "Champions 2021 暴徒", "VCT LOCK//IN 憐憫之刃", "烈火鳳凰 摺扇" and "2026 VCT 符印刃". */
 export function exclusiveRelease(item: { type: string; name: string }) {
   if (!EXCLUSIVE_TYPES.includes(item.type)) return undefined;
   const champions = item.name.match(/champions\s*(20\d{2})/i);
   const vct = item.name.match(/vct\s*(?:20)?(2[56])(?!\d)/i) || item.name.match(/20(2[56])\s*vct/i);
-  const key = champions ? `champions-${champions[1]}` : /lock\s*\/\/\s*in/i.test(item.name) ? "lockin-2023" : vct ? `vct-20${vct[1]}` : "";
+  const key = champions ? `champions-${champions[1]}` : /lock\s*\/\/\s*in/i.test(item.name) ? "lockin-2023" : /烈火鳳凰|ignite fan/i.test(item.name) ? "ignite-fan" : vct ? `vct-20${vct[1]}` : "";
   const color = EXCLUSIVE_COLORS[key];
-  return color ? { key, year: Number(key.slice(-4)), color } : undefined;
+  return color ? { key, color } : undefined;
 }
 
 /** Riot account country (ISO 3166 alpha-3, lower case) to the short form used in sale titles. */
@@ -128,6 +129,7 @@ export function buildAutoTitle(items: (CollectionItem & { id: string; isEffect?:
     ...singles,
     vct.length ? `VCT ${vct.join(" ")}` : "",
     releases.has("lockin-2023") ? "LOCK//IN" : "",
+    releases.has("ignite-fan") ? "鳳凰扇" : "",
   ].filter(Boolean).join(" ");
 }
 
