@@ -4,6 +4,7 @@
 
 import {
   ChangeEvent,
+  MouseEvent,
   PointerEvent,
   useCallback,
   useEffect,
@@ -135,6 +136,8 @@ const CURRENCY_IDS = {
   rp: "e59aa87c-4cbf-517a-5983-6e81511be9b7",
   kc: "85ca954a-41f2-ce94-9b45-8ca3dd39a00d",
 };
+
+const TITLE_COLORS = ["#243044", "#0047c2", "#ff4655", "#ff9f43", "#2f9e44", "#8b5cf6", "#ffffff"];
 
 const categoryTabs: { key: CatalogCategory; label: string }[] = [
   { key: "all", label: "全部" },
@@ -462,6 +465,7 @@ function initialLayout(): LayoutResult {
 
 export default function Home() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
   const bgImageRef = useRef<HTMLImageElement | undefined>(undefined);
   const brandLogoRef = useRef<HTMLImageElement | undefined>(undefined);
@@ -961,6 +965,14 @@ export default function Home() {
     const origins = items.filter((item) => nextSelected.includes(item.uid)).map((item) => ({ uid: item.uid, x: item.x, y: item.y, w: item.w, h: item.h }));
     dragRef.current = { mode: resize ? "resize" : "move", startX: point.x, startY: point.y, ids: nextSelected, origins, baseSelection: [] };
   };
+  const editTitle = (event: MouseEvent<HTMLCanvasElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * W / rect.width;
+    const y = (event.clientY - rect.top) * canvasHeight / rect.height;
+    if (y % H > TITLE_HEIGHT || visibleItems.some((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h)) return;
+    titleInputRef.current?.focus();
+    titleInputRef.current?.select();
+  };
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
     if (!dragRef.current) return;
     const point = coords(event);
@@ -1395,7 +1407,6 @@ export default function Home() {
 
   const backgroundControls = <div className="background-settings">
     <div className="settings-intro"><h2>畫布背景</h2><p>背景與 Logo 都會一起匯出。</p></div>
-    <label className="color-row">上方文字顏色<input aria-label="上方文字顏色" type="color" value={brandSettings.titleColor} onChange={(event) => setBrandSettings((settings) => ({ ...settings, titleColor: event.target.value }))} /></label>
     <button className={`background-preset ${bgUrl === COLLECTION_FRAME_URL ? "active" : ""}`} onClick={() => { setBgUrl(COLLECTION_FRAME_URL); flash("已套用透明分類框"); }}>
       <span aria-hidden="true" style={{ width: 40, height: 32, flexShrink: 0, border: `1px solid ${brandSettings.frameColor}`, background: `${brandSettings.frameColor}2e` }} /><span><strong>透明分類框</strong><small>半透明框格 · 顏色自由調整</small></span>{bgUrl === COLLECTION_FRAME_URL && <Check size={18} />}
     </button>
@@ -1514,7 +1525,7 @@ export default function Home() {
           </div>
           {layoutMode === "pages" && <div className="page-controls"><button aria-label="上一頁" disabled={currentPage === 0} onClick={() => { setCurrentPage((page) => Math.max(0, page - 1)); setSelected(null); }}><ArrowUp size={16} /></button><strong>第 {currentPage + 1} / {pageCount} 頁</strong><button aria-label="下一頁" disabled={currentPage >= pageCount - 1} onClick={() => { setCurrentPage((page) => Math.min(pageCount - 1, page + 1)); setSelected(null); }}><ArrowDown size={16} /></button><button className="export-pages" onClick={() => void exportAllPages()}><DownloadSimple size={16} />全部頁面 ZIP</button></div>}
           <div className="output-settings">
-            <label>圖片上方文字<textarea aria-label="圖片上方文字" rows={2} maxLength={80} placeholder="在這裡輸入標題、帳號介紹或備註…" value={pageTitle} onChange={(event) => patchTitle({ title: event.target.value, autoTitle: false })} /></label>
+            <label>圖片上方文字<textarea ref={titleInputRef} aria-label="圖片上方文字" rows={2} maxLength={80} placeholder="在這裡輸入標題、帳號介紹或備註…" value={pageTitle} onChange={(event) => patchTitle({ title: event.target.value, autoTitle: false })} /></label>
             <label>匯出畫質<select aria-label="匯出畫質" value={brandSettings.exportScale} onChange={(event) => setBrandSettings((settings) => ({ ...settings, exportScale: Number(event.target.value) }))}><option value={2}>2 倍 · 2400 px 寬</option><option value={3}>3 倍 · 3600 px 寬（推薦）</option><option value={4}>4 倍 · 4800 px 寬</option></select></label>
             <div className="title-options">
               <label className="check-row"><input type="checkbox" checked={brandSettings.autoTitle} onChange={(event) => patchTitle(event.target.checked ? { autoTitle: true } : { autoTitle: false, title: pageTitle })} /><span>自動標題（特效槍/特效刀 國家）</span></label>
@@ -1523,12 +1534,17 @@ export default function Home() {
                 {Object.entries(COUNTRIES).map(([code, entry]) => <option key={code} value={code}>{entry.name}（{entry.short}）</option>)}
                 {brandSettings.country && !COUNTRIES[brandSettings.country] && <option value={brandSettings.country}>{brandSettings.country.toUpperCase()}</option>}
               </select>
+              <div className="title-colors" role="group" aria-label="文字顏色">
+                <span>文字顏色</span>
+                {TITLE_COLORS.map((color) => <button key={color} type="button" className={brandSettings.titleColor.toLowerCase() === color ? "selected" : ""} style={{ backgroundColor: color }} aria-label={`文字顏色 ${color}`} aria-pressed={brandSettings.titleColor.toLowerCase() === color} onClick={() => patchTitle({ titleColor: color })} />)}
+                <input aria-label="自訂文字顏色" title="自訂顏色" type="color" value={brandSettings.titleColor} onChange={(event) => patchTitle({ titleColor: event.target.value })} />
+              </div>
             </div>
-            <small>Riot 匯入時會自動判斷國家；直接修改文字會改為手動標題。PNG 保留透明背景。</small>
+            <small>可直接修改文字，或在圖片上雙擊標題編輯；修改後會改為手動標題。Riot 匯入時會自動判斷國家。PNG 保留透明背景。</small>
           </div>
           <div className="editor-stage">
             <div className={`canvas-wrap ${layoutMode === "long" ? "long-canvas" : ""}`}>
-              <canvas ref={canvasRef} width={W * PREVIEW_SCALE} height={canvasHeight * PREVIEW_SCALE} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} aria-label="可拖曳並可框選多個造型的特戰收藏畫布" />
+              <canvas ref={canvasRef} width={W * PREVIEW_SCALE} height={canvasHeight * PREVIEW_SCALE} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onDoubleClick={editTitle} aria-label="可拖曳並可框選多個造型的特戰收藏畫布" />
               {!items.length && <div className="empty-hint"><span>開始製作</span><strong>把你的收藏放上畫布</strong><small>選擇造型或匯入收藏，開始自由排版。</small><div><button onClick={openLibrary}><FolderSimple size={17} />選擇造型</button><button onClick={openImport}><UploadSimple size={17} />Riot 匯入</button></div></div>}
             </div>
             {current && <aside className="inspector-panel panel" aria-label="編輯選取項目">
